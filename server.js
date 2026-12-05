@@ -173,6 +173,77 @@ function setCORS(res){
   res.setHeader('Access-Control-Max-Age', '86400');
 }
 
+/* ===================== PIKABU PURCHASES =====================
+   Проверка подписи покупки SDK (JWT HS256, секрет PIKABU_SECRET).
+   Секрет живёт только здесь, в браузер не попадает. Начисление товара
+   делает игра после успешного ответа; сервер ведёт журнал purchase_id,
+   чтобы повторная отправка не считалась новой покупкой. */
+const PIKABU_SECRET_ENV = 'PIKABU_SECRET';
+const PIKABU_PRODUCTS = new Set([
+  'coins_small', 'coins_medium', 'coins_large',
+  'bombs_pack', 'bombs_pack_big', 'starter_pack', 'remove_ads'
+]);
+let pikabuPurchasesReady = false;
+const pikabuSeenPurchases = new Set();
+
+function verifyPikabuJWT(secret, signedData) {
+  if (!secret || !signedData || typeof signedData !== 'string') return null;
+  const parts = signedData.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
+  let header;
+  try { header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')); } catch (e) { return null; }
+  if (!header || String(header.alg || '').toUpperCase() !== 'HS256') return null;
+  let signature;
+  try { signature = Buffer.from(parts[2], 'base64url'); } catch (e) { return null; }
+  const expected = crypto.createHmac('sha256', secret).update(parts[0] + '.' + parts[1]).digest();
+  if (signature.length !== expected.length || !crypto.timingSafeEqual(signature, expected)) return null;
+  let payload;
+  try { payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch (e) { return null; }
+  if (!payload || typeof payload !== 'object') return null;
+  if (payload.exp && Number(payload.exp) > 0 && Date.now() / 1000 > Number(payload.exp) + 60) return null;
+  return payload;
+}
+
+async function rememberPikabuPurchase(purchase) {
+  if (pgPool) {
+    if (!pikabuPurchasesReady) {
+      await pgPool.query(`CREATE TABLE IF NOT EXISTS pikabu_purchases (
+        purchase_id   TEXT PRIMARY KEY,
+        product_id    TEXT NOT NULL,
+        player_id     TEXT,
+        is_consumable BOOLEAN NOT NULL DEFAULT FALSE,
+        is_test       BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      pikabuPurchasesReady = true;
+    }
+    const result = await pgPool.query(
+      `INSERT INTO pikabu_purchases (purchase_id, product_id, player_id, is_consumable, is_test)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (purchase_id) DO NOTHING`,
+      [purchase.purchaseId, purchase.productId, purchase.playerId, purchase.isConsumable, purchase.isTest]
+    );
+    return result.rowCount === 0;
+  }
+  if (pikabuSeenPurchases.has(purchase.purchaseId)) return true;
+  pikabuSeenPurchases.add(purchase.purchaseId);
+  return false;
+}
+
+function readJsonBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', chunk => {
+      body += chunk;
+      if (body.length > limit) { reject(new Error('body_too_large')); req.destroy(); }
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(body || '{}')); } catch (e) { reject(new Error('invalid_json')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+
 const server = http.createServer((req, res) => {
   setCORS(res);
   if(req.method === 'OPTIONS'){ res.writeHead(204); res.end(); return; }
@@ -310,6 +381,76 @@ const server = http.createServer((req, res) => {
     res.end(renderStatsDashboard(token));
     return;
   }
+  if (req.url === '/api/pikabu/purchase' && req.method === 'POST') {
+    (async () => {
+      const secret = String(process.env[PIKABU_SECRET_ENV] || '').trim();
+      if (!secret) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'pikabu_auth_not_configured' }));
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req, 256 * 1024);
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_purchase' }));
+        return;
+      }
+      const payload = verifyPikabuJWT(secret, String(body.signedData || ''));
+      if (!payload) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_auth' }));
+        return;
+      }
+      const purchaseId = String(payload.purchaseId || '');
+      const productId = String(payload.productId || '');
+      const playerId = String(payload.playerId || '');
+      if (!purchaseId || !productId || !playerId) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_purchase' }));
+        return;
+      }
+      if (!PIKABU_PRODUCTS.has(productId)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'unknown_product' }));
+        return;
+      }
+      const record = {
+        purchaseId,
+        productId,
+        playerId,
+        isConsumable: !!payload.isConsumable,
+        isTest: !!payload.isTestPurchase
+      };
+      let duplicate = false;
+      try {
+        duplicate = await rememberPikabuPurchase(record);
+      } catch (e) {
+        // The ledger must not turn a paid purchase into a failure: the
+        // signature was valid, so answer success and log the problem.
+        console.warn('[PIKABU] purchase ledger failed:', e.message);
+      }
+      console.log('[PIKABU] ' + (duplicate ? 'duplicate' : 'verified') +
+        ' product=' + productId + ' player=' + playerId + ' purchase=' + purchaseId +
+        ' test=' + record.isTest);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        duplicate,
+        productId,
+        purchaseId,
+        playerId,
+        isConsumable: record.isConsumable,
+        isTestPurchase: record.isTest
+      }));
+    })().catch(e => {
+      console.error('[PIKABU] purchase failed', e);
+      try { res.writeHead(500); res.end('{"success":false}'); } catch (_) {}
+    });
+    return;
+  }
+
   if (req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: rooms.size, waiting: waiting.length }));
