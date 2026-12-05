@@ -181,7 +181,8 @@ function setCORS(res){
 const PIKABU_SECRET_ENV = 'PIKABU_SECRET';
 const PIKABU_PRODUCTS = new Set([
   'coins_small', 'coins_medium', 'coins_large',
-  'bombs_pack', 'bombs_pack_big', 'starter_pack', 'remove_ads'
+  'shards_small', 'shards_medium', 'shards_large',
+  'starter_pack', 'remove_ads'
 ]);
 let pikabuPurchasesReady = false;
 const pikabuSeenPurchases = new Set();
