@@ -177,15 +177,37 @@ function setCORS(res){
    Проверка подписи покупки SDK (JWT HS256, секрет PIKABU_SECRET).
    Секрет живёт только здесь, в браузер не попадает. Начисление товара
    делает игра после успешного ответа; сервер ведёт журнал purchase_id,
-   чтобы повторная отправка не считалась новой покупкой. */
+   чтобы повторная отправка не считалась новой покупкой.
+
+   Танки (C:\myGames\tanks-vk) ходят на отдельный маршрут
+   POST /api/pikabu/tanks/purchase со своим секретом PIKABU_SECRET_TANKS
+   и своим журналом pikabu_purchases_tanks: у двух игр разные приложения
+   в кабинете Пикабу, поэтому секреты и таблицы не должны пересекаться.
+   Переменные окружения: PIKABU_SECRET (Антивирус), PIKABU_SECRET_TANKS
+   (Танковый Рубеж). Если секрет не задан, маршрут отвечает 503. */
 const PIKABU_SECRET_ENV = 'PIKABU_SECRET';
 const PIKABU_PRODUCTS = new Set([
   'coins_small', 'coins_medium', 'coins_large',
   'shards_small', 'shards_medium', 'shards_large',
   'starter_pack', 'remove_ads'
 ]);
-let pikabuPurchasesReady = false;
-const pikabuSeenPurchases = new Set();
+const PIKABU_TANKS_SECRET_ENV = 'PIKABU_SECRET_TANKS';
+const PIKABU_TANKS_PRODUCTS = new Set([
+  'tanks_coins_small', 'tanks_coins_medium', 'tanks_coins_large',
+  'tanks_remove_ads'
+]);
+const PIKABU_TABLE = 'pikabu_purchases';
+const PIKABU_TANKS_TABLE = 'pikabu_purchases_tanks';
+// Журнал: какие таблицы уже созданы и какие purchase_id мы видели в памяти
+// (fallback, когда DATABASE_URL не задан). Ключ — имя таблицы.
+const pikabuLedgerReady = new Set();
+const pikabuSeenByTable = new Map();
+
+function pikabuSeenSet(tableName) {
+  let seen = pikabuSeenByTable.get(tableName);
+  if (!seen) { seen = new Set(); pikabuSeenByTable.set(tableName, seen); }
+  return seen;
+}
 
 function verifyPikabuJWT(secret, signedData) {
   if (!secret || !signedData || typeof signedData !== 'string') return null;
@@ -205,10 +227,10 @@ function verifyPikabuJWT(secret, signedData) {
   return payload;
 }
 
-async function rememberPikabuPurchase(purchase) {
+async function rememberPikabuPurchase(purchase, tableName = PIKABU_TABLE) {
   if (pgPool) {
-    if (!pikabuPurchasesReady) {
-      await pgPool.query(`CREATE TABLE IF NOT EXISTS pikabu_purchases (
+    if (!pikabuLedgerReady.has(tableName)) {
+      await pgPool.query(`CREATE TABLE IF NOT EXISTS ${tableName} (
         purchase_id   TEXT PRIMARY KEY,
         product_id    TEXT NOT NULL,
         player_id     TEXT,
@@ -216,17 +238,18 @@ async function rememberPikabuPurchase(purchase) {
         is_test       BOOLEAN NOT NULL DEFAULT FALSE,
         created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`);
-      pikabuPurchasesReady = true;
+      pikabuLedgerReady.add(tableName);
     }
     const result = await pgPool.query(
-      `INSERT INTO pikabu_purchases (purchase_id, product_id, player_id, is_consumable, is_test)
+      `INSERT INTO ${tableName} (purchase_id, product_id, player_id, is_consumable, is_test)
        VALUES ($1, $2, $3, $4, $5) ON CONFLICT (purchase_id) DO NOTHING`,
       [purchase.purchaseId, purchase.productId, purchase.playerId, purchase.isConsumable, purchase.isTest]
     );
     return result.rowCount === 0;
   }
-  if (pikabuSeenPurchases.has(purchase.purchaseId)) return true;
-  pikabuSeenPurchases.add(purchase.purchaseId);
+  const seen = pikabuSeenSet(tableName);
+  if (seen.has(purchase.purchaseId)) return true;
+  seen.add(purchase.purchaseId);
   return false;
 }
 
@@ -242,6 +265,73 @@ function readJsonBody(req, limit) {
     });
     req.on('error', reject);
   });
+}
+
+/* Общий обработчик покупки Пикабу. Маршруты отличаются только секретом,
+   allowlist товаров, таблицей журнала и меткой в логах, поэтому логика
+   одна: подпись -> обязательные поля -> allowlist -> журнал -> ответ. */
+async function handlePikabuPurchase(req, res, cfg) {
+  const secret = String(process.env[cfg.secretEnv] || '').trim();
+  if (!secret) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'pikabu_auth_not_configured' }));
+    return;
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 256 * 1024);
+  } catch (e) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_purchase' }));
+    return;
+  }
+  const payload = verifyPikabuJWT(secret, String(body.signedData || ''));
+  if (!payload) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_auth' }));
+    return;
+  }
+  const purchaseId = String(payload.purchaseId || '');
+  const productId = String(payload.productId || '');
+  const playerId = String(payload.playerId || '');
+  if (!purchaseId || !productId || !playerId) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_purchase' }));
+    return;
+  }
+  if (!cfg.products.has(productId)) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'unknown_product' }));
+    return;
+  }
+  const record = {
+    purchaseId,
+    productId,
+    playerId,
+    isConsumable: !!payload.isConsumable,
+    isTest: !!payload.isTestPurchase
+  };
+  let duplicate = false;
+  try {
+    duplicate = await rememberPikabuPurchase(record, cfg.tableName);
+  } catch (e) {
+    // The ledger must not turn a paid purchase into a failure: the
+    // signature was valid, so answer success and log the problem.
+    console.warn(cfg.logTag + ' purchase ledger failed:', e.message);
+  }
+  console.log(cfg.logTag + ' ' + (duplicate ? 'duplicate' : 'verified') +
+    ' product=' + productId + ' player=' + playerId + ' purchase=' + purchaseId +
+    ' test=' + record.isTest);
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({
+    success: true,
+    duplicate,
+    productId,
+    purchaseId,
+    playerId,
+    isConsumable: record.isConsumable,
+    isTestPurchase: record.isTest
+  }));
 }
 
 
@@ -383,70 +473,27 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (req.url === '/api/pikabu/purchase' && req.method === 'POST') {
-    (async () => {
-      const secret = String(process.env[PIKABU_SECRET_ENV] || '').trim();
-      if (!secret) {
-        res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: 'pikabu_auth_not_configured' }));
-        return;
-      }
-      let body;
-      try {
-        body = await readJsonBody(req, 256 * 1024);
-      } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_purchase' }));
-        return;
-      }
-      const payload = verifyPikabuJWT(secret, String(body.signedData || ''));
-      if (!payload) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_auth' }));
-        return;
-      }
-      const purchaseId = String(payload.purchaseId || '');
-      const productId = String(payload.productId || '');
-      const playerId = String(payload.playerId || '');
-      if (!purchaseId || !productId || !playerId) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: 'invalid_pikabu_purchase' }));
-        return;
-      }
-      if (!PIKABU_PRODUCTS.has(productId)) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: 'unknown_product' }));
-        return;
-      }
-      const record = {
-        purchaseId,
-        productId,
-        playerId,
-        isConsumable: !!payload.isConsumable,
-        isTest: !!payload.isTestPurchase
-      };
-      let duplicate = false;
-      try {
-        duplicate = await rememberPikabuPurchase(record);
-      } catch (e) {
-        // The ledger must not turn a paid purchase into a failure: the
-        // signature was valid, so answer success and log the problem.
-        console.warn('[PIKABU] purchase ledger failed:', e.message);
-      }
-      console.log('[PIKABU] ' + (duplicate ? 'duplicate' : 'verified') +
-        ' product=' + productId + ' player=' + playerId + ' purchase=' + purchaseId +
-        ' test=' + record.isTest);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        success: true,
-        duplicate,
-        productId,
-        purchaseId,
-        playerId,
-        isConsumable: record.isConsumable,
-        isTestPurchase: record.isTest
-      }));
-    })().catch(e => {
+    handlePikabuPurchase(req, res, {
+      secretEnv: PIKABU_SECRET_ENV,
+      products: PIKABU_PRODUCTS,
+      tableName: PIKABU_TABLE,
+      logTag: '[PIKABU]'
+    }).catch(e => {
       console.error('[PIKABU] purchase failed', e);
+      try { res.writeHead(500); res.end('{"success":false}'); } catch (_) {}
+    });
+    return;
+  }
+
+  // Покупки Танкового Рубежа: свой секрет и свой журнал, см. PIKABU PURCHASES.
+  if (req.url === '/api/pikabu/tanks/purchase' && req.method === 'POST') {
+    handlePikabuPurchase(req, res, {
+      secretEnv: PIKABU_TANKS_SECRET_ENV,
+      products: PIKABU_TANKS_PRODUCTS,
+      tableName: PIKABU_TANKS_TABLE,
+      logTag: '[PIKABU/TANKS]'
+    }).catch(e => {
+      console.error('[PIKABU/TANKS] purchase failed', e);
       try { res.writeHead(500); res.end('{"success":false}'); } catch (_) {}
     });
     return;
