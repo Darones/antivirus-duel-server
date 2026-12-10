@@ -70,6 +70,12 @@ body{
 .log-time{color:#5f7f91;flex:0 0 40px}
 .log-player{color:#8fb0c4;flex:0 0 78px;overflow:hidden;text-overflow:ellipsis}
 .log-text{color:#d6ebf6;overflow:hidden;text-overflow:ellipsis}
+.ptag{display:inline-block;flex:0 0 auto;font-size:8px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:1px 5px;border-radius:6px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:#cfe6f2;line-height:1.4}
+.ptag.pikabu{background:rgba(255,159,67,.16);border-color:rgba(255,159,67,.42);color:#ffbe7a}
+.ptag.vk{background:rgba(90,176,255,.14);border-color:rgba(90,176,255,.4);color:#8fcaff}
+.ptag.ok{background:rgba(255,122,0,.14);border-color:rgba(255,122,0,.4);color:#ffab5e}
+.ptag.other{color:var(--muted)}
+.log .ptag{width:47px;text-align:center;overflow:hidden;text-overflow:ellipsis}
 .log-text.good{color:#8ff5cf}.log-text.bad{color:#ff9a8f}.log-text.warn{color:#ffd166}.log-text.pay{color:#d8b8ff}
 table{width:100%;border-collapse:collapse;font-size:10.5px}
 th,td{padding:4px 5px;text-align:left;border-bottom:1px solid rgba(255,255,255,.07);white-space:nowrap}
@@ -128,6 +134,7 @@ td a:hover{text-decoration:underline}
   <div class="main">
     <div class="col">
       <div class="panel"><h2>Игроки по дням <span>уникальные / сессии</span></h2><div class="chart small"><canvas id="chDays"></canvas></div></div>
+      <div class="panel"><h2>Площадки <span>Pikabu / VK / OK</span></h2><div id="platforms"><div class="empty">Пока нет данных</div></div></div>
       <div class="panel"><h2>Воронка по уровням <span>начали / прошли / проиграли</span></h2><div class="chips" id="funnelTabs"></div><div class="chart"><canvas id="chFunnel"></canvas></div></div>
       <div class="panel"><h2>Экраны <span>переходы</span></h2><div class="screens" id="screens"></div></div>
       <div class="panel"><h2>Реклама <span>за период</span></h2><div class="ads" id="ads"></div></div>
@@ -162,6 +169,14 @@ const SCREEN_NAMES = {
   end:'Конец ур.', daily:'Бонус', records:'Рекорды', duel:'Дуэль'
 };
 function ruScreen(k){return k ? (SCREEN_NAMES[k] || k) : '—';}
+const PLATFORM_NAMES = { pikabu:'Пикабу', vk:'VK', ok:'OK', other:'Другое' };
+function platformKey(p){const k=String(p||'').trim().toLowerCase();return (k==='pikabu'||k==='vk'||k==='ok')?k:'other';}
+function platName(p){const k=platformKey(p);return PLATFORM_NAMES[k]||k;}
+function platTag(p){
+  if(!p)return '<span class="ptag other">—</span>';
+  const k=platformKey(p);
+  return '<span class="ptag '+k+'">'+esc(PLATFORM_NAMES[k]||p)+'</span>';
+}
 function esc(s){return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');clearTimeout(toast._t);toast._t=setTimeout(()=>el.classList.remove('show'),1800);}
 function fmtTime(t){if(!t)return '--:--';return new Date(t*1000).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Moscow'});}
@@ -187,6 +202,7 @@ function renderAll(){
   if(!DATA)return;
   renderCards();
   renderDays();
+  renderPlatforms();
   renderFunnel();
   renderScreens();
   renderAds();
@@ -230,6 +246,16 @@ function renderDays(){
     ]},
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#8fb0c4',boxWidth:10,font:{size:9}}}},scales:{x:{ticks:{color:'#5f7f91',font:{size:8},maxRotation:60},grid:{color:'rgba(255,255,255,.04)'}},y:{beginAtZero:true,ticks:{color:'#5f7f91',font:{size:8}},grid:{color:'rgba(255,255,255,.05)'}}}}
   });
+}
+function renderPlatforms(){
+  const el=document.getElementById('platforms'); if(!el)return;
+  const rows=Array.isArray(DATA.platforms)?DATA.platforms.slice():[];
+  if(!rows.length){el.innerHTML='<div class="empty">Пока нет данных</div>';return;}
+  el.innerHTML='<table><tr><th>Площадка</th><th>Игроки</th><th>События</th><th>Сессии</th><th>Покупки</th><th>Реклама</th></tr>'
+    +rows.map(r=>'<tr><td>'+platTag(r.platform)+'</td>'
+      +'<td><b>'+(r.players||0)+'</b></td><td>'+(r.events||0)+'</td><td>'+(r.sessions||0)+'</td>'
+      +'<td>'+(r.purchases||0)+'</td><td>'+(r.ads||0)+'</td></tr>').join('')
+    +'</table>';
 }
 let funnelChapter=0;
 function renderFunnelTabs(){
@@ -308,7 +334,7 @@ function renderLog(){
   const rows=(DATA.recentLog||[]).slice(0,80);
   if(!rows.length){el.innerHTML='<div class="empty">Пока пусто</div>';return;}
   el.innerHTML=rows.map(r=>
-    '<div class="log-line"><span class="log-time">'+fmtTime(r.t)+'</span><span class="log-player">'+esc(r.player||'—')+'</span><span class="log-text '+eventClass(r)+'">'+esc(fmtEvent(r))+'</span></div>'
+    '<div class="log-line"><span class="log-time">'+fmtTime(r.t)+'</span>'+platTag(r.platform)+'<span class="log-player">'+esc(r.player||'—')+'</span><span class="log-text '+eventClass(r)+'">'+esc(fmtEvent(r))+'</span></div>'
   ).join('');
 }
 function renderOnline(){
@@ -324,8 +350,8 @@ function renderTop(){
   const el=document.getElementById('topPlayers');
   const rows=DATA.topPlayers||[];
   if(!rows.length){el.innerHTML='<div class="empty">Пока никого</div>';return;}
-  el.innerHTML='<table><tr><th>#</th><th>Игрок</th><th>Заходов</th></tr>'
-    +rows.slice(0,15).map((r,i)=>'<tr><td>'+(i+1)+'</td><td><a onclick="openPlayer(\''+esc(r.playerId)+'\')">'+esc(r.playerId)+'</a></td><td><b>'+r.count+'</b></td></tr>').join('')
+  el.innerHTML='<table><tr><th>#</th><th>Игрок</th><th>Пл.</th><th>Заходов</th></tr>'
+    +rows.slice(0,15).map((r,i)=>'<tr><td>'+(i+1)+'</td><td><a onclick="openPlayer(\''+esc(r.playerId)+'\')">'+esc(r.playerId)+'</a></td><td>'+platTag(r.platform)+'</td><td><b>'+r.count+'</b></td></tr>').join('')
     +'</table>';
 }
 let playerId=null, playerTimer=null;
@@ -352,14 +378,17 @@ function renderPlayer(evs){
   const el=document.getElementById('playerEvents');
   if(!evs||!evs.length){el.innerHTML='<div class="empty">Нет событий</div>';return;}
   let sessions=0,battles=0,first=0,last=0;
-  const seen=new Set(),won=new Set();
+  const seen=new Set(),won=new Set(),platCounts={};
   for(const e of evs){
     const t=Number(e.t)||0;
     if(t){if(!first||t<first)first=t;if(t>last)last=t;}
     if(e.ev==='session_start')sessions++;
     if(e.ev==='level_start'){battles++;seen.add(e.level);}
     if(e.ev==='level_end'&&e.won)won.add(e.level);
+    if(e.platform){const k=platformKey(e.platform);platCounts[k]=(platCounts[k]||0)+1;}
   }
+  let topPlat='',topPlatCount=-1;
+  for(const k of Object.keys(platCounts)){if(platCounts[k]>topPlatCount){topPlat=k;topPlatCount=platCounts[k];}}
   const maxLevel=seen.size?Math.max.apply(null,[...seen]):0;
   const mins=first?Math.max(1,Math.round((last-first)/60)):0;
   const head='<div class="psum">'
@@ -368,6 +397,7 @@ function renderPlayer(evs){
     +'<span>уровней пройдено <b>'+won.size+'</b></span>'
     +'<span>макс. уровень <b>'+maxLevel+'</b></span>'
     +'<span>период <b>'+mins+' мин</b></span>'
+    +(topPlat?'<span>площадка <b>'+esc(platName(topPlat))+'</b></span>':'')
     +'</div>';
   let rows='',lastDay='';
   const list=evs.slice().sort((a,b)=>(a.t||0)-(b.t||0));

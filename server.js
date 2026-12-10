@@ -848,6 +848,11 @@ async function buildStatsSummary(period = 'all') {
 }
 
 function processEvents(events, maxLevels) {
+  // Нормализация площадки: vk / ok / pikabu, всё остальное (в т.ч. пусто) — other.
+  function platformKey(raw) {
+    const p = String(raw || '').trim().toLowerCase();
+    return (p === 'pikabu' || p === 'vk' || p === 'ok') ? p : 'other';
+  }
   // --- УМНЫЙ ФИЛЬТР БОТОВ ---
   const validSessions = new Set();
   const sessionStarts = {};
@@ -977,6 +982,23 @@ function processEvents(events, maxLevels) {
   const allDurations = Object.values(sessionsByPlayer).flat();
   const avgSession = allDurations.length ? Math.round(allDurations.reduce((a,b)=>a+b,0) / allDurations.length) : 0;
 
+  // --- ПЛОЩАДКИ (VK / OK / Pikabu / прочее) ---
+  // Платформа приходит в каждом событии полем platform. Неизвестные и пустые
+  // значения складываем в один бакет 'other', чтобы сумма сходилась с totalEvents.
+  const platformBuckets = {};
+  for (const e of events) {
+    const key = platformKey(e.platform);
+    const bucket = platformBuckets[key] || (platformBuckets[key] = { platform: key, players: new Set(), events: 0, sessions: 0, purchases: 0, ads: 0 });
+    bucket.events++;
+    if (e.playerId) bucket.players.add(e.playerId);
+    if (e.ev === 'session_start') bucket.sessions++;
+    if (e.ev === 'purchase') bucket.purchases++;
+    if (e.ev === 'ad_watch') bucket.ads++;
+  }
+  const platforms = Object.values(platformBuckets)
+    .map(b => ({ platform: b.platform, players: b.players.size, events: b.events, sessions: b.sessions, purchases: b.purchases, ads: b.ads }))
+    .sort((a, b) => (b.players - a.players) || (b.events - a.events));
+
   const days = Object.keys(byDay).sort().slice(-30).map(day => ({
     day, players: byDay[day].players.size, sessions: byDay[day].sessions, events: byDay[day].events
   }));
@@ -1022,19 +1044,37 @@ function processEvents(events, maxLevels) {
     .slice(-150)
     .reverse()
     .map(e => ({
-      t: Number(e.t) || 0, ev: e.ev, player: e.playerId || '—', platform: e.platform || '',
+      t: Number(e.t) || 0, ev: e.ev, player: e.playerId || '—', platform: e.platform || (e.playerId && lastSeen[e.playerId] ? lastSeen[e.playerId].platform : '') || '',
       level: e.level ?? null, mode: e.mode || '', won: !!e.won, screen: e.screen || '',
       item: e.item || '', kind: e.kind || '', amount: e.amount ?? null, ok: e.ok === true ? true : (e.ok === false ? false : null),
       err: e.err || '', pre: e.pre ?? '', step: e.step ?? null
     }));
 
   const playerSessions = new Map();
+  const playerPlatformCounts = new Map();
   for(const e of events){
     if(e.ev === 'session_start' && e.playerId){
       playerSessions.set(e.playerId, (playerSessions.get(e.playerId) || 0) + 1);
     }
+    if(e.playerId && e.platform){
+      const key = platformKey(e.platform);
+      const counts = playerPlatformCounts.get(e.playerId) || {};
+      counts[key] = (counts[key] || 0) + 1;
+      playerPlatformCounts.set(e.playerId, counts);
+    }
   }
-  const topPlayers = [...playerSessions.entries()].map(([playerId, count]) => ({ playerId, count })).sort((a,b) => b.count - a.count).slice(0, 100);
+  function topPlatformFor(playerId) {
+    const counts = playerPlatformCounts.get(playerId);
+    if (!counts) return '';
+    let best = '', bestCount = -1;
+    for (const [key, value] of Object.entries(counts)) {
+      if (value > bestCount) { best = key; bestCount = value; }
+    }
+    return best;
+  }
+  const topPlayers = [...playerSessions.entries()]
+    .map(([playerId, count]) => ({ playerId, count, platform: topPlatformFor(playerId) }))
+    .sort((a,b) => b.count - a.count).slice(0, 100);
 
   // --- RETENTION D1, D7, D30 ---
   const playerFirstSeen = {};
@@ -1072,6 +1112,7 @@ function processEvents(events, maxLevels) {
   return {
     totalEvents: events.length, uniquePlayers: players.size, avgSessionSec: avgSession,
     purchases, adWatched, adFailed, adRewarded, adInterstitial, days, eventCounts, funnel, screens, lastScreen,
+    platforms,
     onlineNowCount: onlineNow.length, onlineNow: onlineNow.slice(0,20), onlinePeak24h: peak, historyOnline, recentLog: logEvents, topPlayers, retention
   };
 }
