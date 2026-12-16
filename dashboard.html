@@ -28,6 +28,9 @@ body{
 .brand h1{margin:0;font-size:18px;letter-spacing:-.02em;line-height:1.1}
 .brand span{display:block;font-size:9px;color:var(--muted);letter-spacing:.12em;text-transform:uppercase;margin-top:2px}
 .updated{font-size:10px;color:var(--muted)}
+.gametabs{display:flex;gap:4px;border:1px solid var(--line);background:var(--panel);border-radius:11px;padding:3px}
+.gtab{border:0;background:transparent;color:var(--muted);border-radius:8px;padding:5px 11px;font:inherit;font-size:10px;font-weight:700;cursor:pointer}
+.gtab.active{background:rgba(57,230,176,.16);color:var(--green);box-shadow:inset 0 0 0 1px rgba(57,230,176,.5)}
 .period{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .pbtn{border:1px solid var(--line);background:var(--panel);color:#cfe6f2;border-radius:9px;padding:5px 9px;font:inherit;font-size:10px;font-weight:700;cursor:pointer}
 .pbtn.active{background:rgba(57,230,176,.16);border-color:rgba(57,230,176,.5);color:var(--green)}
@@ -112,8 +115,12 @@ td a:hover{text-decoration:underline}
   <div class="header">
     <div class="header-left">
       <div class="brand">
-        <div class="logo">☣</div>
-        <div><h1>Антивирус: Иммунитет</h1><span>статистика игры</span></div>
+        <div class="logo" id="brandLogo">☣</div>
+        <div><h1 id="brandTitle">Антивирус: Иммунитет</h1><span id="brandSub">статистика игры</span></div>
+      </div>
+      <div class="gametabs" id="gameTabs">
+        <button class="gtab active" data-app="antivirus">Антивирус</button>
+        <button class="gtab" data-app="tanks">Танки</button>
       </div>
       <div class="updated" id="updated">Загрузка…</div>
       <div class="period" id="period">
@@ -135,7 +142,7 @@ td a:hover{text-decoration:underline}
     <div class="col">
       <div class="panel"><h2>Игроки по дням <span>уникальные / сессии</span></h2><div class="chart small"><canvas id="chDays"></canvas></div></div>
       <div class="panel"><h2>Площадки <span>Pikabu / VK / OK</span></h2><div id="platforms"><div class="empty">Пока нет данных</div></div></div>
-      <div class="panel"><h2>Воронка по уровням <span>начали / прошли / проиграли</span></h2><div class="chips" id="funnelTabs"></div><div class="chart"><canvas id="chFunnel"></canvas></div></div>
+      <div class="panel"><h2 id="funnelTitle">Воронка по уровням <span>начали / прошли / проиграли</span></h2><div class="chips" id="funnelTabs"></div><div class="chart"><canvas id="chFunnel"></canvas></div></div>
       <div class="panel"><h2>Экраны <span>переходы</span></h2><div class="screens" id="screens"></div></div>
       <div class="panel"><h2>Реклама <span>за период</span></h2><div class="ads" id="ads"></div></div>
     </div>
@@ -160,7 +167,12 @@ td a:hover{text-decoration:underline}
 const TOKEN = __STATS_TOKEN__;
 let DATA = null;
 let currentPeriod = '7';
+let currentApp = (new URLSearchParams(location.search).get('app') === 'tanks') ? 'tanks' : 'antivirus';
 let charts = {};
+const APP_META = {
+  antivirus: { title:'Антивирус: Иммунитет', logo:'☣', doc:'Антивирус: Иммунитет — статистика' },
+  tanks: { title:'Танки', logo:'🎯', doc:'Танки — статистика' }
+};
 
 const SCREEN_NAMES = {
   boot:'Загрузка', map:'Карта', battle:'Бой', heroes:'Герои', shop:'Магазин',
@@ -181,10 +193,35 @@ function esc(s){return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');clearTimeout(toast._t);toast._t=setTimeout(()=>el.classList.remove('show'),1800);}
 function fmtTime(t){if(!t)return '--:--';return new Date(t*1000).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Moscow'});}
 
+function syncAppUI(){
+  const meta = APP_META[currentApp] || APP_META.antivirus;
+  document.querySelectorAll('#gameTabs [data-app]').forEach(b=>b.classList.toggle('active', b.dataset.app === currentApp));
+  const titleEl = document.getElementById('brandTitle'); if(titleEl) titleEl.textContent = meta.title;
+  const subEl = document.getElementById('brandSub'); if(subEl) subEl.textContent = 'статистика игры';
+  const logoEl = document.getElementById('brandLogo'); if(logoEl) logoEl.textContent = meta.logo;
+  document.title = meta.doc;
+}
+
 document.getElementById('period').addEventListener('click', e => {
   const b = e.target.closest('[data-period]'); if(!b) return;
   currentPeriod = b.dataset.period;
   document.querySelectorAll('[data-period]').forEach(x=>x.classList.toggle('active',x===b));
+  refresh();
+});
+
+document.getElementById('gameTabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-app]'); if(!b) return;
+  const app = b.dataset.app;
+  if(app !== 'antivirus' && app !== 'tanks') return;
+  if(app === currentApp) return;
+  currentApp = app;
+  funnelChapter = 0;
+  syncAppUI();
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('app', app);
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+  } catch(_) {}
   refresh();
 });
 
@@ -193,13 +230,18 @@ async function refresh(){
     const r = await fetch('/stats/data?token='+encodeURIComponent(TOKEN)+'&period='+encodeURIComponent(currentPeriod));
     if(!r.ok){document.body.innerHTML='<h1 style="padding:20px">403 — неверный токен</h1>';return;}
     const d = await r.json();
-    DATA = d.antivirus || d.combined || {};
+    DATA = d[currentApp] || d.antivirus || d.combined || {};
+    // Старый ответ без блока tanks: для вкладки Танки показываем пустое состояние,
+    // а не данные Антивируса.
+    if(currentApp === 'tanks' && !d.tanks) DATA = {};
+    syncAppUI();
     document.getElementById('updated').textContent = 'Обновлено: ' + new Date().toLocaleString('ru-RU');
     renderAll();
   }catch(e){console.warn('refresh',e);}
 }
 function renderAll(){
   if(!DATA)return;
+  syncAppUI();
   renderCards();
   renderDays();
   renderPlatforms();
@@ -267,6 +309,10 @@ function renderFunnelTabs(){
 function setFunnelChapter(n){funnelChapter=n;renderFunnelTabs();renderFunnel();}
 function renderFunnel(){
   const cv=document.getElementById('chFunnel'); if(!cv)return;
+  const funnelTitle=document.getElementById('funnelTitle');
+  if(funnelTitle) funnelTitle.innerHTML = currentApp==='tanks'
+    ? 'Воронка по секторам <span>начали / прошли / провалили</span>'
+    : 'Воронка по уровням <span>начали / прошли / проиграли</span>';
   renderFunnelTabs();
   if(charts.funnel)charts.funnel.destroy();
   let f=DATA.funnel||[];
@@ -276,9 +322,10 @@ function renderFunnel(){
     const act=f.filter(x=>x.started||x.won||x.lost);
     f=(act.length?act:f.slice(0,10)).slice(0,30);
   }
+  const funnelPrefix = currentApp==='tanks' ? 'Сектор ' : 'Ур.';
   charts.funnel=new Chart(cv,{
     type:'bar',
-    data:{labels:f.map(x=>'Ур.'+x.level),datasets:[
+    data:{labels:f.map(x=>funnelPrefix+x.level),datasets:[
       {label:'Начали',data:f.map(x=>x.started),backgroundColor:'rgba(143,176,196,.45)'},
       {label:'Прошли',data:f.map(x=>x.won),backgroundColor:'rgba(57,230,176,.75)'},
       {label:'Проиграли',data:f.map(x=>x.lost),backgroundColor:'rgba(255,107,90,.75)'}
@@ -303,7 +350,9 @@ function renderAds(){
 }
 function fmtEvent(r){
   const lvl = r.level ? (' ур.'+r.level) : '';
-  switch(r.ev){
+  const ev = r.ev || '';
+  const sec = (r.sector != null && r.sector !== '') ? r.sector : (r.level != null && r.level !== '' ? r.level : '?');
+  switch(ev){
     case 'session_start': return 'вошёл';
     case 'session_end': return 'вышел' + (r.duration ? ' · '+r.duration+' с' : '');
     case 'screen': return 'экран: '+ruScreen(r.screen);
@@ -320,11 +369,21 @@ function fmtEvent(r){
     case 'ad_watch': return 'реклама '+(r.kind||'')+' — '+(r.ok?'ОК':'провал')+(r.err?' · '+r.err:'');
     case 'app_close': return 'вышел · экран: '+ruScreen(r.screen);
     case 'transition_to_match3': return 'перешёл в Match-3';
-    default: return r.ev;
+    case 'sector_start': return 'начал сектор '+sec;
+    case 'sector_end': return (r.won ? 'прошёл' : 'провалил')+' сектор '+sec;
+    case 'sector_fail': return 'провал сектора '+sec+' · волна '+(r.wave!=null?r.wave:'?');
+    case 'relic_pick': return 'выбрал реликвию: '+(r.id||'?');
+    case 'scene_intro': return 'сцена: интро'+(r.skipped ? ' · пропущена' : '');
+    case 'scene_finale': return 'сцена: финал'+(r.skipped ? ' · пропущена' : '');
+    default:
+      if(ev.indexOf('scene_')===0) return 'сцена: '+ev.slice(6)+(r.skipped ? ' · пропущена' : '');
+      return r.ev;
   }
 }
 function eventClass(r){
-  if(r.ev==='level_end'||r.ev==='battle_end')return r.won?'good':'bad';
+  if(r.ev==='level_end'||r.ev==='battle_end'||r.ev==='sector_end')return r.won?'good':'bad';
+  if(r.ev==='sector_fail')return 'bad';
+  if(r.ev==='relic_pick')return 'pay';
   if(r.ev==='ad_watch')return r.ok?'good':'warn';
   if(r.ev==='purchase')return 'pay';
   return '';
@@ -379,12 +438,15 @@ function renderPlayer(evs){
   if(!evs||!evs.length){el.innerHTML='<div class="empty">Нет событий</div>';return;}
   let sessions=0,battles=0,first=0,last=0;
   const seen=new Set(),won=new Set(),platCounts={};
+  const tankMode = currentApp==='tanks' || evs.some(e => e.app==='tanks' || /^(sector_|relic_|scene_)/.test(String(e.ev||'')));
   for(const e of evs){
     const t=Number(e.t)||0;
     if(t){if(!first||t<first)first=t;if(t>last)last=t;}
     if(e.ev==='session_start')sessions++;
-    if(e.ev==='level_start'){battles++;seen.add(e.level);}
-    if(e.ev==='level_end'&&e.won)won.add(e.level);
+    if(e.ev==='level_start'){battles++;if(e.level!=null)seen.add(e.level);}
+    if(e.ev==='sector_start'){battles++;const s=e.sector!=null?e.sector:e.level;if(s!=null)seen.add(s);}
+    if(e.ev==='level_end'&&e.won&&e.level!=null)won.add(e.level);
+    if(e.ev==='sector_end'&&e.won){const s=e.sector!=null?e.sector:e.level;if(s!=null)won.add(s);}
     if(e.platform){const k=platformKey(e.platform);platCounts[k]=(platCounts[k]||0)+1;}
   }
   let topPlat='',topPlatCount=-1;
@@ -393,9 +455,13 @@ function renderPlayer(evs){
   const mins=first?Math.max(1,Math.round((last-first)/60)):0;
   const head='<div class="psum">'
     +'<span>заходов <b>'+sessions+'</b></span>'
-    +'<span>боёв <b>'+battles+'</b></span>'
-    +'<span>уровней пройдено <b>'+won.size+'</b></span>'
-    +'<span>макс. уровень <b>'+maxLevel+'</b></span>'
+    +(tankMode
+      ?'<span>секторов начато <b>'+battles+'</b></span>'
+       +'<span>секторов пройдено <b>'+won.size+'</b></span>'
+       +'<span>макс. сектор <b>'+maxLevel+'</b></span>'
+      :'<span>боёв <b>'+battles+'</b></span>'
+       +'<span>уровней пройдено <b>'+won.size+'</b></span>'
+       +'<span>макс. уровень <b>'+maxLevel+'</b></span>')
     +'<span>период <b>'+mins+' мин</b></span>'
     +(topPlat?'<span>площадка <b>'+esc(platName(topPlat))+'</b></span>':'')
     +'</div>';
@@ -405,7 +471,7 @@ function renderPlayer(evs){
     const day=new Date((e.t||0)*1000).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit',timeZone:'Europe/Moscow'});
     if(day!==lastDay){rows+='<div class="pday">'+day+'</div>';lastDay=day;}
     let txt=fmtEvent(e);
-    if(e.ev==='level_end'&&e.stars)txt+=' · '+'★'.repeat(Math.min(3,Number(e.stars)));
+    if((e.ev==='level_end'||e.ev==='sector_end')&&e.stars)txt+=' · '+'★'.repeat(Math.min(3,Number(e.stars)));
     if(e.ev==='battle_end'){if(e.turns)txt+=' · '+e.turns+' ходов';if(e.boss)txt+=' · БОСС';}
     if(e.step&&e.ev!=='tutorial_step')txt+=' · шаг '+e.step;
     rows+='<div class="prow"><span class="ptime">'+fmtTime(e.t)+'</span><span class="ptext '+eventClass(e)+'">'+esc(txt)+'</span></div>';
@@ -423,6 +489,7 @@ async function resetStats(){
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 setInterval(refresh,30000);
+syncAppUI();
 refresh();
 </script>
 </body>

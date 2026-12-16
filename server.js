@@ -832,8 +832,23 @@ async function buildStatsSummary(period = 'all') {
   }
 
   const apps = { antivirus: [], match3: [], tanks: [], combined: [] };
+  // Танки сейчас шлют app:'tanks' в каждом событии. Для старых/битых событий
+  // без app определяем Танки по имени события (sector_*/relic_*/scene_*) или по
+  // sessionId, который уже встречался у событий с app:'tanks'. Остальное без app —
+  // как раньше, Антивирус.
+  const tankSessionIds = new Set();
   for (const e of events) {
-    const a = e.app || 'antivirus';
+    if (e.app === 'tanks' && e.sessionId) tankSessionIds.add(String(e.sessionId));
+    else if (!e.app && /^(sector_|relic_|scene_)/.test(String(e.ev || '')) && e.sessionId) tankSessionIds.add(String(e.sessionId));
+  }
+  for (const e of events) {
+    let a = e.app;
+    if (!a) {
+      const evName = String(e.ev || '');
+      const looksLikeTanks = /^(sector_|relic_|scene_)/.test(evName)
+        || (e.sessionId && tankSessionIds.has(String(e.sessionId)));
+      a = looksLikeTanks ? 'tanks' : 'antivirus';
+    }
     if (apps[a]) apps[a].push(e);
     apps.combined.push(e); // В общую статистику идет всё
   }
@@ -875,6 +890,8 @@ function processEvents(events, maxLevels) {
       if (e.ev !== 'session_end' && (!sessionLastActive[sid] || t > sessionLastActive[sid])) sessionLastActive[sid] = t;
     }
     if (e.ev === 'level_start') sessionHasLevel.add(sid);
+    // Танки не шлют level_start/tutorial_done: их сессия валидна, если в ней был сектор.
+    if (e.ev === 'sector_start' || e.ev === 'sector_end') sessionHasLevel.add(sid);
     if (e.ev === 'tutorial_done' || e.ev === 'tutorial_complete') sessionTutorialDone.add(sid);
   }
   
@@ -936,9 +953,22 @@ function processEvents(events, maxLevels) {
       if (duration) (sessionsByPlayer[e.playerId] = sessionsByPlayer[e.playerId] || []).push(duration);
     }
     if (e.ev === 'level_start' && e.level != null) levelStart[e.level] = (levelStart[e.level]||0)+1;
+    if (e.ev === 'sector_start') {
+      const sec = e.sector != null ? e.sector : e.level;
+      if (sec != null) levelStart[sec] = (levelStart[sec]||0)+1;
+    }
     if (e.ev === 'level_end') {
       if (e.won) levelEnd[e.level] = (levelEnd[e.level]||0)+1;
       else       levelFail[e.level] = (levelFail[e.level]||0)+1;
+    }
+    // Танки: sector_end закрывает сектор (победа/поражение). sector_fail — только лог,
+    // чтобы не задваивать провал.
+    if (e.ev === 'sector_end') {
+      const sec = e.sector != null ? e.sector : e.level;
+      if (sec != null) {
+        if (e.won) levelEnd[sec] = (levelEnd[sec]||0)+1;
+        else       levelFail[sec] = (levelFail[sec]||0)+1;
+      }
     }
     if (e.ev === 'screen' && e.screen) screens[e.screen] = (screens[e.screen]||0)+1;
     if (e.ev === 'app_close' && e.screen) lastScreen[e.screen] = (lastScreen[e.screen]||0)+1;
@@ -1039,16 +1069,27 @@ function processEvents(events, maxLevels) {
   }
 
   const LOG_EVENTS = new Set(['session_start','level_start','level_end','tutorial_done','app_close','transition_to_match3','purchase','ad_watch','share','level_abandon']);
+  const isTanksLogEvent = ev => /^(sector_|relic_|scene_)/.test(String(ev || ''));
   const logEvents = events
-    .filter(e => LOG_EVENTS.has(e.ev))
+    .filter(e => LOG_EVENTS.has(e.ev) || isTanksLogEvent(e.ev))
     .slice(-150)
     .reverse()
-    .map(e => ({
-      t: Number(e.t) || 0, ev: e.ev, player: e.playerId || '—', platform: e.platform || (e.playerId && lastSeen[e.playerId] ? lastSeen[e.playerId].platform : '') || '',
-      level: e.level ?? null, mode: e.mode || '', won: !!e.won, screen: e.screen || '',
-      item: e.item || '', kind: e.kind || '', amount: e.amount ?? null, ok: e.ok === true ? true : (e.ok === false ? false : null),
-      err: e.err || '', pre: e.pre ?? '', step: e.step ?? null
-    }));
+    .map(e => {
+      const row = {
+        t: Number(e.t) || 0, ev: e.ev, player: e.playerId || '—', platform: e.platform || (e.playerId && lastSeen[e.playerId] ? lastSeen[e.playerId].platform : '') || '',
+        level: e.level ?? e.sector ?? null, mode: e.mode || '', won: !!e.won, screen: e.screen || '',
+        item: e.item || '', kind: e.kind || '', amount: e.amount ?? null, ok: e.ok === true ? true : (e.ok === false ? false : null),
+        err: e.err || '', pre: e.pre ?? '', step: e.step ?? null
+      };
+      // Поля сектора/реликвии/сцены добавляем только событиям Танков — лог Антивируса не меняется.
+      if (isTanksLogEvent(e.ev)) {
+        row.sector = e.sector ?? null;
+        row.id = e.id || '';
+        row.wave = e.wave ?? null;
+        row.skipped = e.skipped === true ? true : (e.skipped === false ? false : null);
+      }
+      return row;
+    });
 
   const playerSessions = new Map();
   const playerPlatformCounts = new Map();
