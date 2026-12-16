@@ -927,6 +927,9 @@ function processEvents(events, maxLevels) {
   const levelStart = {};
   const levelEnd = {};
   const levelFail = {};
+  // Танки: sector_fail — это поражение; если вслед за ним придёт legacy sector_end(won:false),
+  // не считаем провал дважды (ключ sessionId|сектор).
+  const pendingSectorFails = new Map();
   const lastScreen = {};
   const screens = {};
   let purchases = 0, adWatched = 0, adFailed = 0;
@@ -961,13 +964,27 @@ function processEvents(events, maxLevels) {
       if (e.won) levelEnd[e.level] = (levelEnd[e.level]||0)+1;
       else       levelFail[e.level] = (levelFail[e.level]||0)+1;
     }
-    // Танки: sector_end закрывает сектор (победа/поражение). sector_fail — только лог,
-    // чтобы не задваивать провал.
+    // Танки: sector_fail — поражение (игрок потерял все жизни в секторе).
+    if (e.ev === 'sector_fail') {
+      const sec = e.sector != null ? e.sector : e.level;
+      if (sec != null) {
+        levelFail[sec] = (levelFail[sec]||0)+1;
+        const fk = (e.sessionId ? String(e.sessionId) : '') + '|' + sec;
+        pendingSectorFails.set(fk, (pendingSectorFails.get(fk)||0)+1);
+      }
+    }
+    // Танки: sector_end закрывает сектор (обычно won:true). Если придёт legacy won:false
+    // без парного sector_fail — тоже засчитываем как поражение, но без двойного счёта.
     if (e.ev === 'sector_end') {
       const sec = e.sector != null ? e.sector : e.level;
       if (sec != null) {
         if (e.won) levelEnd[sec] = (levelEnd[sec]||0)+1;
-        else       levelFail[sec] = (levelFail[sec]||0)+1;
+        else {
+          const fk = (e.sessionId ? String(e.sessionId) : '') + '|' + sec;
+          const pending = pendingSectorFails.get(fk)||0;
+          if (pending > 0) pendingSectorFails.set(fk, pending-1);
+          else levelFail[sec] = (levelFail[sec]||0)+1;
+        }
       }
     }
     if (e.ev === 'screen' && e.screen) screens[e.screen] = (screens[e.screen]||0)+1;
