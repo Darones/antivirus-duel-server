@@ -1085,7 +1085,7 @@ function processEvents(events, maxLevels) {
     funnel.push({ level: i, started: levelStart[i] || 0, won: levelEnd[i] || 0, lost: levelFail[i] || 0 });
   }
 
-  const LOG_EVENTS = new Set(['session_start','level_start','level_end','tutorial_done','app_close','transition_to_match3','purchase','ad_watch','share','level_abandon']);
+  const LOG_EVENTS = new Set(['session_start','level_start','level_end','tutorial_done','app_close','transition_to_match3','purchase','ad_watch','ad_nofill','ad_skip','ad_blocked','vk_init_fail','share','level_abandon']);
   const isTanksLogEvent = ev => /^(sector_|relic_|scene_)/.test(String(ev || ''));
   const logEvents = events
     .filter(e => LOG_EVENTS.has(e.ev) || isTanksLogEvent(e.ev))
@@ -1096,7 +1096,7 @@ function processEvents(events, maxLevels) {
         t: Number(e.t) || 0, ev: e.ev, player: e.playerId || '—', platform: e.platform || (e.playerId && lastSeen[e.playerId] ? lastSeen[e.playerId].platform : '') || '',
         level: e.level ?? e.sector ?? null, mode: e.mode || '', won: !!e.won, screen: e.screen || '',
         item: e.item || '', kind: e.kind || '', amount: e.amount ?? null, ok: e.ok === true ? true : (e.ok === false ? false : null),
-        err: e.err || '', pre: e.pre ?? '', step: e.step ?? null
+        err: e.err || '', pre: e.pre ?? '', step: e.step ?? null, reason: e.reason || e.why || ''
       };
       // Поля сектора/реликвии/сцены добавляем только событиям Танков — лог Антивируса не меняется.
       if (isTanksLogEvent(e.ev)) {

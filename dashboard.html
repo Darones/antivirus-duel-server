@@ -367,6 +367,10 @@ function fmtEvent(r){
     case 'tutorial_done': return 'обучение пройдено';
     case 'purchase': return 'купил: '+(r.item||'товар');
     case 'ad_watch': return 'реклама '+(r.kind||'')+' — '+(r.ok?'ОК':'провал')+(r.err?' · '+r.err:'');
+    case 'ad_nofill': return 'реклама '+(r.kind||'')+': нет филла'+lvl+(r.reason?' · '+r.reason:'');
+    case 'ad_skip': return 'реклама '+(r.kind||'')+' пропущена'+lvl+(r.reason?' · '+r.reason:'');
+    case 'ad_blocked': return 'реклама '+(r.kind||'')+' заблокирована'+(r.reason?' · '+r.reason:'');
+    case 'vk_init_fail': return 'VK init fail · '+(r.reason||'?');
     case 'app_close': return 'вышел · экран: '+ruScreen(r.screen);
     case 'transition_to_match3': return 'перешёл в Match-3';
     case 'sector_start': return 'начал сектор '+sec;
@@ -385,6 +389,7 @@ function eventClass(r){
   if(r.ev==='sector_fail')return 'bad';
   if(r.ev==='relic_pick')return 'pay';
   if(r.ev==='ad_watch')return r.ok?'good':'warn';
+  if(r.ev==='ad_nofill'||r.ev==='ad_blocked'||r.ev==='vk_init_fail')return 'warn';
   if(r.ev==='purchase')return 'pay';
   return '';
 }
